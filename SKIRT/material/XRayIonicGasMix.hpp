@@ -6,15 +6,11 @@
 #ifndef XRAYIONICGASMIX_HPP
 #define XRAYIONICGASMIX_HPP
 
-#include "ArrayTable.hpp"
 #include "MaterialMix.hpp"
 
-class DipolePhaseFunction;
-namespace ElectronScatteringHelper
-{
-    class Helper;
-}
 class PhotonPacket;
+class XRayIonicGasResources;
+class XRayIonicGasTable;
 
 ////////////////////////////////////////////////////////////////////
 
@@ -30,8 +26,9 @@ class PhotonPacket;
     The class assumes a gas containing a mixture of (ionized) elements with atomic numbers ranging
     from 1 (hydrogen) to 30 (zinc). Including fully ionized ions, this results in a total of 495
     possible ions. Not all ions have to be used, the user can specify what ions are included with
-    the \em ions property. The abundances of the ions are specified in the ski file as a constant
-    through the \em abundances property. If an abundance is set to zero, the corresponding ion is
+    the \em ions property, where each ion may be listed only once. The abundances of the ions are
+    specified in the ski file as a constant through the \em abundances property, in the same order
+    as the ions. If an abundance is set to zero, the corresponding ion is
     not used in the mix. The spatial density distribution of the gas is determined by the product
     of the number density and the abundances of the ions in use. The \em temperature of the gas can
     also be configured by the user as a constant property. In other words, the abundances and the
@@ -155,14 +152,45 @@ class PhotonPacket;
     distribution is read from an input file. The material mix does not import any other
     quantities. For example, if bulk velocities are also imported for this medium component (i.e.
     \em importVelocity is 'true'), the column order would be \f[ ..., n, v_\mathrm{x}, v_\mathrm{y},
-    v_\mathrm{z} \f] When a separate XRayIonicGasMix is required for each spatial cell, refer to
-    the XRayIonicGasMixFamily class.
+    v_\mathrm{z} \f]
 
-    The relative abundances of the present ions and the temperature of the gas are configured in
-    the ski file as constant properties. In other words, the abundances and the temperature are
-    considered to be spatially constant (for a given medium component). Because of this all the
-    cross sections per hydrogen atom for this material mix are calculated during setup and the
-    result stored, discretized on a high-resolution wavelength grid for later retrieval.
+    Because the abundances and the temperature are constant, all cross sections per hydrogen atom
+    for this material mix are calculated during setup and stored on a high-resolution internal
+    wavelength grid, in single precision. A cross section requested at a given wavelength is taken
+    from the nearest point of this grid. Apart from a fixed logarithmic spacing, the grid includes
+    the photo-absorption thresholds, the fluorescence and recombination line wavelengths, and the
+    wavelengths of all wavelength grids in the simulation, so that, e.g., an opacity probe reports
+    the exact values at its own wavelengths.
+
+    <b>Abundances and temperature varying across space</b>
+
+    To let the abundances and the temperature vary from cell to cell, use the XRayIonicGasMixFamily
+    class with an imported medium instead of this class. The family imports the temperature and
+    the abundance of each listed ion for each cell, and creates an XRayIonicGasMix instance for
+    each distinct combination of these values. Cells with identical values share a single mix.
+
+    The atomic data are loaded only once for the whole family. To save memory and setup time, the
+    family also groups the cells in temperature bins, set by its \em temperatureBinWidth property
+    (in dex, i.e. in \f$\log_{10} T\f$). All cells with a temperature in the same bin share the
+    temperature-dependent data, which is calculated at the temperature of the bin center. The bins
+    are centered on integer multiples of the width, so that the temperature used for the cross
+    sections differs from the imported temperature by at most half the bin width: 0.005 dex, or
+    1.2 per cent, for the default width of 0.01 dex. The abundances are always used exactly.
+
+    The temperature determines the recombination yields and the thermal velocities of the ions,
+    which set the smoothing of the photo-absorption thresholds, the width of the resonant lines,
+    and the Doppler shifts of the scattered photons. With the default bin width, the cross sections differ
+    from those at the exact temperature by at most a few per cent, at wavelengths right next to a
+    photo-absorption threshold, and by less than 0.1 per cent when integrated over a wavelength
+    band. This difference grows linearly with the bin width.
+
+    The memory usage of the family scales with the number of internal wavelength points times the
+    sum of two numbers: the number of ions present in each occupied temperature bin, summed over
+    the bins, and the number of distinct mixes. For a model with many ions and cells spread over a
+    wide temperature range, the first number dominates; a larger bin width then reduces
+    memory usage and setup time, at the cost of a larger difference in the cross sections. A bin
+    width of zero gives each distinct temperature its own bin, so that all cross sections are
+    calculated at the exact imported temperatures.
 
     <b>Photo-absorption cross section</b>
 
@@ -360,9 +388,9 @@ class PhotonPacket;
 
     The function performing an actual scattering event randomly selects one of the supported
     scattering channels (i.e. scattering by an electron, fluorescence line emission following a
-    photo-absorption event or scattering by a resonant line). The relative probabilities for these
-    transitions as a function of incoming photon packet wavelength are also calculated during
-    setup. The selected transition determines the scattering mechanism. For electrons, the
+    photo-absorption event or scattering by a resonant line), with a probability proportional to the
+    contribution of that channel to the scattering cross section at the wavelength of the incoming
+    photon packet. The selected transition determines the scattering mechanism. For electrons, the
     appropriate scattering function is used (free- or bound-electron Compton). For fluorescence,
     the emission direction is isotropic, and the outgoing wavelength is the fluorescence
     wavelength. For the resonant lines, the direction can be either isotropic and unpolarized or
@@ -449,37 +477,42 @@ class XRayIonicGasMix : public MaterialMix
         PROPERTY_BOOL(resonantScattering, "enable resonant line scattering for hydrogen- and helium-like ions")
         ATTRIBUTE_DEFAULT_VALUE(resonantScattering, "false")
         ATTRIBUTE_DISPLAYED_IF(resonantScattering, "Level2")
-        ATTRIBUTE_RELEVANT_IF(resonantScattering, "simulationModeResonanceExtinction")
+        ATTRIBUTE_RELEVANT_IF(resonantScattering, "Resonance")
 
     ITEM_END()
 
     //============= Construction - Setup - Destruction =============
 
 public:
-    /** This function precalculates relevant cross sections and relative contributions over a
-        high-resolution wavelength grid. It also stores persistent data that is used during the
-        simulation to perform scattering. */
+    /** For a standalone material mix, i.e. one configured in the ski file, this function loads
+        the resources for the ions with a nonzero abundance into an XRayIonicGasResources instance,
+        and creates an XRayIonicGasTable instance at the configured temperature. For a member of an
+        XRayIonicGasMixFamily, these instances are provided by the family instead. In both cases,
+        the function then precalculates the absorption and scattering cross sections of the mix on
+        the internal wavelength grid of the table, by adding the cross sections of the individual
+        ions weighted by their abundance. */
     void setupSelfBefore() override;
 
-    /** This explicit constructor is used to create a new instance of the class. It is used by the
-        XRayIonicGasMixFamily class to create a new instance for each cell. */
+    /** This explicit constructor is used by the XRayIonicGasMixFamily class to create a new
+        instance for one or more cells, and immediately sets it up. The \em abundances correspond
+        to the ions listed in the \em ions string and in the specified resources, and the \em
+        temperature is the temperature of the gas in the cell(s). The family shares the resources
+        between all its mixes, and the table between all its mixes with a temperature in the same
+        temperature bin, so the table temperature may differ from the specified temperature. */
     explicit XRayIonicGasMix(SimulationItem* parent, string ions, vector<double> abundances, double temperature,
-                             ElectronScattering electronScattering, bool resonantScattering, bool setup);
+                             ElectronScattering electronScattering, bool resonantScattering,
+                             std::shared_ptr<const XRayIonicGasResources> resources,
+                             std::shared_ptr<XRayIonicGasTable> table);
 
-    /** The destructor destructs the phase function helpers that were created during setup. */
+    /** The destructor releases the shared resources and table. */
     ~XRayIonicGasMix();
 
     //======== Private support functions =======
 
 private:
-    /** This function returns the index in the private wavelength grid corresponding to the
-        specified wavelength. The parameters for converting a wavelength to the appropriate index
-        are stored in data members during setup. */
+    /** This function returns the index in the internal wavelength grid corresponding to the
+        specified wavelength, or -1 if the wavelength lies outside of the grid. */
     int indexForLambda(double lambda) const;
-
-    /** This function returns the precalculated thermal velocity of the atom with the specified
-        atomic number \f$Z\f$. */
-    double vtherm(int Z) const;
 
     //============= Capabilities =============
 
@@ -548,7 +581,17 @@ private:
         peel-off stored this already. For fluorescence transitions that support a nonzero line
         width, the function also draws a random wavelength from the line shape. For a resonant
         scattering event it determines whether a cascade occurs and if the phase function is
-        isotropic or a dipole. */
+        isotropic or a dipole.
+
+        To avoid storing a table over all channels at every wavelength, the channel is drawn in two
+        steps, at the point of the internal wavelength grid nearest to the photon packet
+        wavelength. The interacting ion is drawn from the per-ion scattering cross sections stored
+        in the table, weighted by the abundances. The cross sections of the channels of that ion
+        (electron scattering, photo-absorption by each subshell followed by fluorescence, and
+        resonant scattering by each line) are then calculated on the fly to draw the channel within
+        the ion. For photo-absorption, the fluorescence transition is finally drawn from the
+        fluorescence yields of the subshell. This gives each channel the same probability as a
+        single table over all channels. */
     void setScatteringInfoIfNeeded(const PhotonPacket* pp, const MaterialState* state, const double lambda) const;
 
 public:
@@ -601,56 +644,20 @@ public:
     //======================== Data Members ========================
 
 private:
-    // all of the data below is calculated in setupSelfBefore(),
-    // and is persistent for use after setup to perform scattering
+    // all of the data below is set in setupSelfBefore(), and is persistent for use after setup
 
-    struct IonParam
-    {
-        int Z;  // atomic number
-        int N;  // number of electrons
-    };
-    // Compton scattering -> IonParam
-    // Fluorescence (+RR) -> FluorescenceParam
-    struct FluorescenceParam
-    {
-        double vth;     // thermal velocity (m/s)
-        double lambda;  // wavelength (m)
-        double width;   // width (eV)
-    };
-    // Resonant scattering -> ResonantParam
-    struct ResonantParam
-    {
-        int ionIndex;
-        int lineIndex;          // line index
-        double vth;             // thermal velocity (m/s)
-        double lambda;          // wavelength (m)
-        double a;               // Voigt parameter
-        double dipoleFraction;  // Probability for dipole phase function
-        Array cumBranchingv;    // normalized cumulative branching
-    };
+    // the atomic data for the ions, shared with all mixes of a family, and the temperature-dependent data,
+    // shared with all mixes of a family in the same temperature bin
+    std::shared_ptr<const XRayIonicGasResources> _resources;
+    std::shared_ptr<XRayIonicGasTable> _table;
 
-    int _numIons{0};  // number of ions
-    int _numElec{0};  // number of ions with electron scattering (either all or none)
-    int _numFluo{0};  // number of fluorescence (+RR) transitions
-    int _numLine{0};  // number of resonant scattering transitions
+    // the indices (in the ion list of the resources) and the abundances of the ions with nonzero abundance
+    vector<int> _ionIndexv;
+    vector<double> _ionAbundancev;
 
-    // persistent data for scattering
-    vector<IonParam> _ionParamv;
-    vector<FluorescenceParam> _fluorescenceParamv;
-    vector<ResonantParam> _resonantParamv;
-    vector<double> _vthermv;  // indexed on Z
-
-    // wavelength grid (shifted to the left of the actually sampled points to approximate rounding)
-    Array _lambdav;
-    // cross sections
-    Array _sigmaextv;              // indexed on lambdav
-    Array _sigmascav;              // indexed on lambdav
-    ArrayTable<2> _cumsigmascavv;  // indexed on lambdav, interaction (electron + fluorescence + resonant)
-
-    // compton-electron scattering helpers depending on the configured implementation
-    ElectronScatteringHelper::Helper* _com{nullptr};  // Compton scattering helper
-    // dipole phase function for resonant scattering
-    DipolePhaseFunction* _dpf{nullptr};
+    // the cross sections of the mix at each point of the internal wavelength grid of the table
+    // absorption at index 2*ell and scattering at index 2*ell+1, so that both are in the same cache line
+    vector<float> _sigmav;
 };
 
 #endif

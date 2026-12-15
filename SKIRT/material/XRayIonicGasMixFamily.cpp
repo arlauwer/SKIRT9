@@ -8,6 +8,7 @@
 #include "FatalError.hpp"
 #include "StringUtils.hpp"
 #include "XRayIonicGasMix.hpp"
+#include "XRayIonicGasResources.hpp"
 
 ////////////////////////////////////////////////////////////////////
 
@@ -38,6 +39,9 @@ void XRayIonicGasMixFamily::setupSelfBefore()
             break;
         case ElectronScattering::FreeBound: _boundElectrons = XRayIonicGasMix::ElectronScattering::FreeBound; break;
     }
+
+    // load the resources for all listed ions, to be shared by all mixes
+    _resources = std::make_shared<const XRayIonicGasResources>(this, _ionNames, _boundElectrons, resonantScattering());
 
     // create a default empty mix, with zero temperature and abundances
     Array parameters(0., _ionNames.size() + 1);
@@ -72,19 +76,32 @@ vector<SnapshotParameter> XRayIonicGasMixFamily::parameterInfo() const
 
 const MaterialMix* XRayIonicGasMixFamily::mix(const Array& parameters)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    // return the existing mix with the same parameters, if any
+    vector<double> key(begin(parameters), end(parameters));
+    auto it = _mixesByParameters.find(key);
+    if (it != _mixesByParameters.end()) return it->second;
+
     // split the parameters in the temperature and the abundances
     double T = parameters[0];
     vector<double> abundances(begin(parameters) + 1, end(parameters));
 
-    // look for duplicates
-    for (const XRayIonicGasMix* mix : _mixes)
-    {
-        if (mix->abundances() == abundances && mix->temperature() == T) return mix;
-    }
+    // determine the temperature of the table for this temperature: the center of the temperature bin
+    // or, if the bin width is zero or the temperature is not positive, the temperature itself
+    double tableT = T;
+    double binWidth = temperatureBinWidth();
+    if (binWidth > 0. && T > 0.) tableT = pow(10., std::round(log10(T) / binWidth) * binWidth);
 
-    XRayIonicGasMix* mix = new XRayIonicGasMix(this, ions(), abundances, T, _boundElectrons, _resonantScattering, true);
+    // get the table for this temperature, creating it if needed
+    auto& table = _tables[tableT];
+    if (!table) table = std::make_shared<XRayIonicGasTable>(_resources.get(), tableT);
+
+    // create a new mix
+    auto mix =
+        new XRayIonicGasMix(this, ions(), abundances, T, _boundElectrons, resonantScattering(), _resources, table);
     _mixes.push_back(mix);
-
+    _mixesByParameters.emplace(std::move(key), mix);
     return mix;
 }
 
