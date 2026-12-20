@@ -274,9 +274,9 @@ public:
         // accumulated while the row below it is still in the cache (memory bandwidth is the bottleneck when many
         // threads perform this calculation at the same time); the column range of a row is the union of the range of
         // nonzero heating rates in the row itself and the column range of the row below it
-        thread_local vector<int> firstv, lastv;  // column range for each row (empty if first > last)
-        firstv.resize(NT);
-        lastv.resize(NT);
+        thread_local vector<int> t_firstv, t_lastv;  // column range for each row (empty if first > last)
+        t_firstv.resize(NT);
+        t_lastv.resize(NT);
         int first = NT;  // column range of the row below the current row (initially empty)
         int last = -1;
         for (int f = NT - 1; f > 0; f--)
@@ -297,8 +297,8 @@ public:
             // column range of the current row
             first = min(nextFirst, rowFirst);
             last = max(nextLast, rowLast);
-            firstv[f] = first;
-            lastv[f] = last;
+            t_firstv[f] = first;
+            t_lastv[f] = last;
 
             // calculate the cumulative heating rates in this range
             const short* Kv = &_Km(f + ioff, ioff);
@@ -324,7 +324,7 @@ public:
         {
             double sum = 0.;
             const double* Av = &Am(i, 0);
-            for (int j = firstv[i]; j <= lastv[i]; j++) sum += Av[j] * Pv[j];
+            for (int j = t_firstv[i]; j <= t_lastv[i]; j++) sum += Av[j] * Pv[j];
             Pv[i] = sum / Am(i - 1, i);
 
             // rescale if needed to keep infinities from happening
@@ -511,7 +511,7 @@ Array StochasticDustEmissionCalculator::emissivity(const Array& Jv) const
     // the transition matrix is allocated once for each execution thread and then reused, because allocating and
     // releasing a matrix of this size for every call causes many page faults; the calculation uses only the part
     // of the matrix needed for the number of temperature grid points, so most of the memory is never touched
-    thread_local Square<double> Am(static_cast<size_t>(ceil(Tuppermax)) + 1);
+    thread_local Square<double> t_Am(static_cast<size_t>(ceil(Tuppermax)) + 1);
 
     // loop over all representative grains (size bins) in the dust mix
     int numBins = _calculatorsA.size();
@@ -530,7 +530,7 @@ Array StochasticDustEmissionCalculator::emissivity(const Array& Jv) const
             double Tmax = min(Tuppermax, _maxEnthalpyTemps[b]);
 
             int ioff = 0;
-            _calculatorsA[b]->calcProbs(Pv, ioff, Am, Tmin, Tmax, myJv);
+            _calculatorsA[b]->calcProbs(Pv, ioff, t_Am, Tmin, Tmax, myJv);
 
             // if the population might be stochastic...
             if (Tmax - Tmin > deltaTeq && Teq < Tmax)
@@ -539,7 +539,7 @@ Array StochasticDustEmissionCalculator::emissivity(const Array& Jv) const
                 const SDE_Calculator* calculator = (Tmax - Tmin > deltaTmedium) ? _calculatorsB[b] : _calculatorsC[b];
 
                 // calculate the probabilities over this grid, in the range determined by the coarse calculation
-                calculator->calcProbs(Pv, ioff, Am, Tmin, Tmax, myJv);
+                calculator->calcProbs(Pv, ioff, t_Am, Tmin, Tmax, myJv);
 
                 // if the population indeed is stochastic...
                 if (Tmax - Tmin > deltaTeq && Teq < Tmax)

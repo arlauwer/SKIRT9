@@ -62,23 +62,21 @@ void EquilibriumDustEmissionCalculator::precalculate(SimulationItem* item, const
     // interpolate the absorption cross sections on the radiation field wavelength grid
     _rfsigmaabsvv.emplace_back(NR::resample<NR::interpolateLogLog>(_rflambdav, lambdav, sigmaabsv));
 
-    // interpolate the absorption cross sections on the dust emission field wavelength grid, if there is one
+    // interpolate the absorption cross sections on the dust emission wavelength grid, if there is one, and multiply them
+    // by the temperature-independent front factor of the Planck function, so that the emissivity calculation needs
+    // a single exponential per wavelength
     if (_emlambdav.size())
     {
-        _emsigmaabsvv.emplace_back(NR::resample<NR::interpolateLogLog>(_emlambdav, lambdav, sigmaabsv));
-
-        // precalculate the cross sections multiplied by the temperature-independent front factor of the Planck
-        // function, so that the emissivity calculation needs a single exponential per wavelength
         constexpr double front = 2. * Constants::h() * Constants::c() * Constants::c();
+        Array emfrontv = NR::resample<NR::interpolateLogLog>(_emlambdav, lambdav, sigmaabsv);
         int numWavelengths = _emlambdav.size();
-        Array frontv(numWavelengths);
         for (int ell = 0; ell != numWavelengths; ++ell)
         {
             double lambda = _emlambdav[ell];
             double lambda2 = lambda * lambda;
-            frontv[ell] = _emsigmaabsvv.back()[ell] * front / (lambda2 * lambda2 * lambda);
+            emfrontv[ell] = emfrontv[ell] * front / (lambda2 * lambda2 * lambda);
         }
-        _emfrontvv.emplace_back(std::move(frontv));
+        _emfrontvv.emplace_back(std::move(emfrontv));
     }
 
     // calculate the Planck-integrated absorption cross sections on the temperature grid
@@ -120,7 +118,6 @@ size_t EquilibriumDustEmissionCalculator::allocatedBytes() const
     allocatedSize += _emlambdav.size();
     allocatedSize += _Tv.size();
     if (!_rfsigmaabsvv.empty()) allocatedSize += _rfsigmaabsvv.size() * _rfsigmaabsvv[0].size();
-    if (!_emsigmaabsvv.empty()) allocatedSize += _emsigmaabsvv.size() * _emsigmaabsvv[0].size();
     if (!_emfrontvv.empty()) allocatedSize += _emfrontvv.size() * _emfrontvv[0].size();
     allocatedSize += _emhckv.size();
     if (!_planckabsvv.empty()) allocatedSize += _planckabsvv.size() * _planckabsvv[0].size();

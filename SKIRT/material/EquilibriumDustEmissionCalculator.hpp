@@ -67,7 +67,8 @@ public:
         The second and third function arguments specify the absorption cross sections
         \f$\varsigma^\text{abs}_i\f$ for the representative grain corresponding to the current bin
         on some fine wavelength grid \f$\lambda_i\f$. The function stores the absorption cross
-        sections interpolated on the radiation field and dust emission wavelength grids and it
+        sections interpolated on the radiation field and dust emission wavelength grids (the latter
+        multiplied by the temperature-independent front factor of the Planck function) and it
         precalculates Planck-integrated absorption cross sections on an appropriate temperature
         grid through integration over the fine wavelength grid specified as an argument. */
     void precalculate(SimulationItem* item, const Array& lambdav, const Array& sigmaabsv);
@@ -109,8 +110,7 @@ private:
     Array _Tv;          // temperature grid for the integrated absorption cross sections -- indexed on p
 
     vector<Array> _rfsigmaabsvv;  // absorption cross sections on the RFWLG for each bin -- indexed on b,k
-    vector<Array> _emsigmaabsvv;  // absorption cross sections on the EMWLG for each bin -- indexed on b,ell
-    vector<Array> _emfrontvv;     // cross sections times the Planck front factor 2hc^2/lambda^5 -- indexed on b,ell
+    vector<Array> _emfrontvv;     // same on the EMWLG, times the Planck front factor 2hc^2/lambda^5 -- indexed on b,ell
     vector<Array> _planckabsvv;   // Planck-integrated absorption cross sections for each bin -- indexed on b,p
 };
 
